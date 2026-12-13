@@ -45,9 +45,10 @@ DEMO_GRID_CONSTRAINTS = {
     "nominal_voltage_kv": 22.0,
     "notes": "Demo industrial connection limits for SoMES technical validation.",
 }
-# Values that identify a demo fixture, also one written by an older release.
-_DEMO_GRID_SIGNATURE = ("import_limit_kw", "export_limit_kw", "inverter_limit_kw",
-                        "connection_capacity_kw", "short_circuit_power_mva", "nominal_voltage_kv")
+# Every grid value of the demo fixture; all must match before a marked file is refreshed.
+_DEMO_GRID_SIGNATURE = tuple(k for k in DEMO_GRID_CONSTRAINTS if k not in ("format", "notes"))
+# Keys an older release's fixture may lack (0.4.2 wrote no power_factor).
+_DEMO_GRID_LEGACY_OPTIONAL = ("power_factor",)
 
 
 def _is_demo_grid_fixture(path: Path) -> bool:
@@ -60,7 +61,12 @@ def _is_demo_grid_fixture(path: Path) -> bool:
         return False
     if isinstance(data.get("grid"), dict):
         data = {**data["grid"], **{k: v for k, v in data.items() if k != "grid"}}
-    return all(data.get(k) == DEMO_GRID_CONSTRAINTS[k] for k in _DEMO_GRID_SIGNATURE)
+    for key in _DEMO_GRID_SIGNATURE:
+        if key not in data and key in _DEMO_GRID_LEGACY_OPTIONAL:
+            continue
+        if data.get(key) != DEMO_GRID_CONSTRAINTS[key]:
+            return False
+    return True
 
 
 def ensure_connector_dir(root: Path) -> Path:

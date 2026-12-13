@@ -207,3 +207,17 @@ def test_marked_demo_grid_replaced_by_real_file_is_kept_pr7(tmp_path: Path):
     assert (tmp_path / "grid_constraints.json").read_text(encoding="utf-8") == real
     assert load_grid_constraints(written["grid_constraints"], {})["import_limit_kw"] == 50.0
     assert "grid_constraints" not in demo_generated_keys(tmp_path)
+
+
+@pytest.mark.parametrize("key,value", [("power_factor", 0.9), ("grid_r_x_ratio", 1.2),
+                                       ("voltage_band_pu", [0.9, 1.1])])
+def test_marked_demo_grid_with_changed_voltage_is_kept_pr7(tmp_path: Path, key, value):
+    """PR #7 review: a marked file keeping the demo limits but changing a voltage value is real data."""
+    from pieces.common_somes.connectors import (DEMO_GRID_CONSTRAINTS, DEMO_MARKER,
+                                                generate_demo_connectors)
+
+    (tmp_path / DEMO_MARKER).write_text(json.dumps({"keys": ["grid_constraints"]}), encoding="utf-8")
+    real = json.dumps({**DEMO_GRID_CONSTRAINTS, key: value})
+    (tmp_path / "grid_constraints.json").write_text(real, encoding="utf-8")
+    generate_demo_connectors(tmp_path, allow_demo=True, overwrite_existing=False)
+    assert (tmp_path / "grid_constraints.json").read_text(encoding="utf-8") == real
