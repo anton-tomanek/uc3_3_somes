@@ -31,6 +31,44 @@ CONNECTOR_FILES = {
 DEMO_MARKER = ".demo_generated.json"
 
 
+# Synthetic demo grid connection (never used as a default for real sites, see G06).
+DEMO_GRID_CONSTRAINTS = {
+    "format": "somes_grid_constraints_v1",
+    "import_limit_kw": 420.0,
+    "export_limit_kw": 350.0,
+    "inverter_limit_kw": 400.0,
+    "connection_capacity_kw": 500.0,
+    "voltage_band_pu": [0.95, 1.05],
+    "short_circuit_power_mva": 25.0,
+    "grid_r_x_ratio": 0.5,
+    "power_factor": 1.0,
+    "nominal_voltage_kv": 22.0,
+    "notes": "Demo industrial connection limits for SoMES technical validation.",
+}
+# Every grid value of the demo fixture; all must match before a marked file is refreshed.
+_DEMO_GRID_SIGNATURE = tuple(k for k in DEMO_GRID_CONSTRAINTS if k not in ("format", "notes"))
+# Keys an older release's fixture may lack (0.4.2 wrote no power_factor).
+_DEMO_GRID_LEGACY_OPTIONAL = ("power_factor",)
+
+
+def _is_demo_grid_fixture(path: Path) -> bool:
+    """True only if the file still holds the synthetic demo values (PR #7 review)."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    if isinstance(data.get("grid"), dict):
+        data = {**data["grid"], **{k: v for k, v in data.items() if k != "grid"}}
+    for key in _DEMO_GRID_SIGNATURE:
+        if key not in data and key in _DEMO_GRID_LEGACY_OPTIONAL:
+            continue
+        if data.get(key) != DEMO_GRID_CONSTRAINTS[key]:
+            return False
+    return True
+
+
 def ensure_connector_dir(root: Path) -> Path:
     d = Path(root)
     d.mkdir(parents=True, exist_ok=True)
@@ -150,28 +188,20 @@ def generate_demo_connectors(
     grid_path = out_dir / CONNECTOR_FILES["grid_constraints"]
     # Copilot review #8: a file marked as synthetic is not returned when demo data is not allowed
     marked = demo_generated_keys(out_dir) if not allow_demo else set()
-    if grid_path.is_file() and "grid_constraints" not in marked:
+    # PR #6 review: a demo grid file from an older release (e.g. 0.4.2 without
+    # power_factor) is refreshed from the current fixture; real files are never touched.
+    # PR #7 review: the marker alone is not trusted - the file must still hold the
+    # demo values; a marked file with other values was replaced by real data.
+    stale_demo_grid = False
+    if allow_demo and grid_path.is_file() and "grid_constraints" in demo_generated_keys(out_dir):
+        if _is_demo_grid_fixture(grid_path):
+            stale_demo_grid = True
+        else:
+            clear_demo_mark(out_dir, "grid_constraints")
+    if grid_path.is_file() and "grid_constraints" not in marked and not stale_demo_grid:
         written["grid_constraints"] = grid_path
     elif allow_demo:
-        grid_path.write_text(
-            json.dumps(
-                {
-                    "format": "somes_grid_constraints_v1",
-                    "import_limit_kw": 420.0,
-                    "export_limit_kw": 350.0,
-                    "inverter_limit_kw": 400.0,
-                    "connection_capacity_kw": 500.0,
-                    "voltage_band_pu": [0.95, 1.05],
-                    "short_circuit_power_mva": 25.0,
-                    "grid_r_x_ratio": 0.5,
-                    "power_factor": 1.0,
-                    "nominal_voltage_kv": 22.0,
-                    "notes": "Demo industrial connection limits for SoMES technical validation.",
-                },
-                indent=2,
-            ),
-            encoding="utf-8",
-        )
+        grid_path.write_text(json.dumps(DEMO_GRID_CONSTRAINTS, indent=2), encoding="utf-8")
         synthesized.add("grid_constraints")
         written["grid_constraints"] = grid_path
 
@@ -562,6 +592,12 @@ def load_grid_constraints(
                 out[key] = [lo, hi]
             else:
                 out[key] = _grid_number(key, value, src)
+                # PR #6 review: no silent clamping in the voltage estimate – the
+                # value used must be the configured one.
+                if key == "power_factor" and not 0.0 < out[key] <= 1.0:
+                    raise GridConfigError(f"CFG-001 (G06): power_factor = {value!r} from {src} must be in (0, 1]")
+                if key == "grid_r_x_ratio" and out[key] <= 0.0:
+                    raise GridConfigError(f"CFG-001 (G06): grid_r_x_ratio = {value!r} from {src} must be > 0")
             sources[key] = src
         out["voltage_check"] = "evaluated"
     else:

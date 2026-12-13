@@ -1,7 +1,7 @@
 Import tento jeden subor: UC3.3_SOMES.json
 
 Pieces repo: https://github.com/scditech/uc3_3_somes
-Image: ghcr.io/scditech/uc3_3_somes:0.4.3-group0
+Image: ghcr.io/scditech/uc3_3_somes:0.4.4-group0
 28 nodov, sekvencne, 2 GiB na pod.
 
 Lokalne cesty (ako zeleny slim beh):
@@ -36,3 +36,7 @@ Od 0.4.3 (G06 cast A, DD-01, DD-08): limity pripojenia nemaju v kode predvolene 
   Kontrola napatia len ak je zadany short_circuit_power_mva (potom aj grid_r_x_ratio,
   power_factor, voltage_band_pu); inak "not_evaluated". Zdroj kazdej hodnoty je v
   grid_constraints.json uzla 106 (sources).
+
+Od 0.4.4: oprava pripomienok k PR #6 – stary demo grid_constraints.json (0.4.2, bez
+  power_factor) sa pri allow_demo_fallback=true vytvori znova; power_factor mimo (0, 1]
+  a grid_r_x_ratio <= 0 = chyba CFG-001. Pre R1 pouzit 0.4.4 (0.4.3 tieto opravy nema).
