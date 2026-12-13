@@ -38,6 +38,12 @@ def validate_battery_plan(
     }
 
 
+def grid_limit(grid: dict[str, Any], key: str) -> float | None:
+    """G06/DD-08: None = no limit (explicit null in the site configuration); 0 = hard cap."""
+    value = grid.get(key)
+    return None if value is None else float(value)
+
+
 def corrected_operating_plan(
     plan: pd.DataFrame,
     *,
@@ -55,13 +61,11 @@ def corrected_operating_plan(
     out = plan.copy()
     recs: list[dict[str, Any]] = []
     pmax = float(energy_kwh) * float(max_c_rate) if energy_kwh > 0 else 0.0
-    inverter = float(grid.get("inverter_limit_kw") or 0.0)
-    connection = float(grid.get("connection_capacity_kw") or 0.0)
-    _imp = grid.get("import_limit_kw")
-    import_limit = float(_imp) if _imp is not None else None
-    # P4/G05: None = bez limitu; 0 = tvrdý strop (export clip na 0).
-    _exp = grid.get("export_limit_kw")
-    export_limit = float(_exp) if _exp is not None else None
+    # G06/DD-08: None = no limit; 0 = hard cap (e.g. export clipped to 0).
+    inverter = grid_limit(grid, "inverter_limit_kw")
+    connection = grid_limit(grid, "connection_capacity_kw")
+    import_limit = grid_limit(grid, "import_limit_kw")
+    export_limit = grid_limit(grid, "export_limit_kw")
 
     def _clip(column: str, limit: float | None, reason: str, *, symmetric: bool = False) -> None:
         if column not in out.columns or limit is None or limit < 0:
@@ -89,12 +93,12 @@ def corrected_operating_plan(
     _clip("battery_kw", pmax if pmax > 0 else None, "battery power limit (C-rate x usable energy)", symmetric=True)
     _clip(
         "grid_export_kw",
-        _tightest(inverter or None, export_limit, connection or None),
+        _tightest(inverter, export_limit, connection),
         "inverter / export / connection limit",
     )
     _clip(
         "grid_import_kw",
-        _tightest(import_limit, connection or None),
+        _tightest(import_limit, connection),
         "import / connection limit",
     )
 
@@ -120,24 +124,25 @@ def corrected_operating_plan(
 def validate_inverter_connection(
     plan: pd.DataFrame,
     *,
-    inverter_limit_kw: float,
-    connection_capacity_kw: float,
+    inverter_limit_kw: float | None,
+    connection_capacity_kw: float | None,
 ) -> dict[str, Any]:
+    # G06: None = no limit (no check); 0 is a real limit and is checked.
     violations: list[str] = []
-    if "grid_export_kw" in plan.columns and inverter_limit_kw > 0:
+    if "grid_export_kw" in plan.columns and inverter_limit_kw is not None:
         bad = plan.loc[plan["grid_export_kw"] > inverter_limit_kw + 1e-6]
         for _, row in bad.head(20).iterrows():
             violations.append(
                 f"export {row['grid_export_kw']:.2f} > inverter {inverter_limit_kw:.2f} at {row.get('datetime')}"
             )
-    if "grid_import_kw" in plan.columns and connection_capacity_kw > 0:
+    if "grid_import_kw" in plan.columns and connection_capacity_kw is not None:
         bad = plan.loc[plan["grid_import_kw"] > connection_capacity_kw + 1e-6]
         for _, row in bad.head(20).iterrows():
             violations.append(
                 f"import {row['grid_import_kw']:.2f} > connection {connection_capacity_kw:.2f} at {row.get('datetime')}"
             )
     util = 0.0
-    if "grid_export_kw" in plan.columns and inverter_limit_kw > 0:
+    if "grid_export_kw" in plan.columns and inverter_limit_kw:
         util = float(plan["grid_export_kw"].max() / inverter_limit_kw)
     return {
         "module": "inverter_connection_limits_check",
@@ -153,12 +158,14 @@ def validate_inverter_connection(
 def validate_grid_feasibility(
     plan: pd.DataFrame,
     *,
-    import_limit_kw: float,
-    export_limit_kw: float,
-    connection_capacity_kw: float,
+    import_limit_kw: float | None,
+    export_limit_kw: float | None,
+    connection_capacity_kw: float | None,
 ) -> dict[str, Any]:
+    # G06/DD-08: None = no limit; 0 is a hard cap and is checked (an import
+    # limit of 0 used to be skipped like "no limit").
     violations: list[str] = []
-    if "grid_import_kw" in plan.columns and import_limit_kw > 0:
+    if "grid_import_kw" in plan.columns and import_limit_kw is not None:
         bad = plan.loc[plan["grid_import_kw"] > import_limit_kw + 1e-6]
         for _, row in bad.head(20).iterrows():
             violations.append(f"import {row['grid_import_kw']:.2f} > limit {import_limit_kw:.2f}")
@@ -173,9 +180,9 @@ def validate_grid_feasibility(
         peak_flow = max(peak_flow, float(plan["grid_import_kw"].max()))
     if "grid_export_kw" in plan.columns:
         peak_flow = max(peak_flow, float(plan["grid_export_kw"].max()))
-    ok = len(violations) == 0 and peak_flow <= connection_capacity_kw + 1e-6
-    if peak_flow > connection_capacity_kw + 1e-6:
+    if connection_capacity_kw is not None and peak_flow > connection_capacity_kw + 1e-6:
         violations.append(f"peak grid flow {peak_flow:.2f} > connection capacity {connection_capacity_kw:.2f}")
+    ok = len(violations) == 0
     return {
         "module": "grid_feasibility_check",
         "ok": ok,
@@ -262,22 +269,35 @@ def build_technical_validation_bundle(
     battery = validate_battery_plan(plan, energy_kwh=energy_kwh, max_c_rate=max_c_rate)
     inverter = validate_inverter_connection(
         plan,
-        inverter_limit_kw=float(grid.get("inverter_limit_kw") or 0.0),
-        connection_capacity_kw=float(grid.get("connection_capacity_kw") or 0.0),
+        inverter_limit_kw=grid_limit(grid, "inverter_limit_kw"),
+        connection_capacity_kw=grid_limit(grid, "connection_capacity_kw"),
     )
     feasibility = validate_grid_feasibility(
         plan,
-        import_limit_kw=float(grid.get("import_limit_kw") or 0.0),
-        export_limit_kw=float(grid.get("export_limit_kw") or 0.0),
-        connection_capacity_kw=float(grid.get("connection_capacity_kw") or 0.0),
+        import_limit_kw=grid_limit(grid, "import_limit_kw"),
+        export_limit_kw=grid_limit(grid, "export_limit_kw"),
+        connection_capacity_kw=grid_limit(grid, "connection_capacity_kw"),
     )
-    voltage = validate_voltage_band(
-        plan,
-        short_circuit_power_mva=float(grid.get("short_circuit_power_mva") or 0.0),
-        voltage_band_pu=grid.get("voltage_band_pu") or (0.95, 1.05),
-        r_x_ratio=float(grid.get("grid_r_x_ratio") or 0.5),
-        power_factor=float(grid.get("power_factor") or 1.0),
-    )
+    if grid.get("short_circuit_power_mva") is not None:
+        voltage = validate_voltage_band(
+            plan,
+            short_circuit_power_mva=float(grid["short_circuit_power_mva"]),
+            voltage_band_pu=grid["voltage_band_pu"],
+            r_x_ratio=float(grid["grid_r_x_ratio"]),
+            power_factor=float(grid["power_factor"]),
+        )
+        voltage["status"] = "evaluated"
+    else:
+        # G06: no 25 MVA default – without the short-circuit power the voltage
+        # check is reported as not evaluated, never as a silent pass.
+        voltage = {
+            "module": "voltage_band_check",
+            "status": "not_evaluated",
+            "ok": True,
+            "reason": grid.get("voltage_check_reason") or "short_circuit_power_mva not configured",
+            "violations": [],
+            "n_violations": 0,
+        }
     feasibility["voltage_check"] = voltage
     feasibility["ok"] = bool(feasibility["ok"] and voltage["ok"])
     feasibility["approved_operational_schedule"] = feasibility["ok"]

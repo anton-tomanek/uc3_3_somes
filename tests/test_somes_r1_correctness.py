@@ -228,7 +228,10 @@ def _run_connectors(tmp_path: Path, scenario: str):
     return piece.piece_function(data, None), src, out
 
 
-SCEN_GRID = "site: {latitude: 48.17, longitude: 17.07}\nmrk: {contract_kw: 50}\ngrid: {export_limit_kw: 25}\n"
+SCEN_GRID = (
+    "site: {latitude: 48.17, longitude: 17.07}\nmrk: {contract_kw: 50}\n"
+    "grid: {export_limit_kw: 25, inverter_limit_kw: 40, connection_capacity_kw: 63}\n"
+)
 
 
 def test_connectors_grid_from_scenario_and_empty_flex_review10_11(tmp_path: Path):
@@ -243,7 +246,7 @@ def test_connectors_grid_from_scenario_and_empty_flex_review10_11(tmp_path: Path
 def test_connectors_without_grid_limits_fail_g19(tmp_path: Path):
     import pytest
 
-    with pytest.raises(ValueError, match="G19"):
+    with pytest.raises(ValueError, match="CFG-001 \\(G06\\).*import_limit_kw, export_limit_kw, inverter_limit_kw, connection_capacity_kw"):
         _run_connectors(tmp_path, "site: {latitude: 48.17, longitude: 17.07}\n")
 
 
@@ -270,11 +273,12 @@ def test_connectors_grid_file_without_limits_fails_g19(tmp_path: Path):
     src = tmp_path / "connectors"
     src.mkdir()
     (src / "grid_constraints.json").write_text("{}", encoding="utf-8")
-    with pytest.raises(ValueError, match="G19: grid_constraints.json has no import/export limit"):
+    with pytest.raises(ValueError, match="CFG-001 \\(G06\\): grid connection values missing"):
         _run_connectors(tmp_path, "site: {latitude: 48.17, longitude: 17.07}\n")
     # limits in the file (nested under "grid") are enough without scenario limits
     (src / "grid_constraints.json").write_text(
-        json.dumps({"grid": {"import_limit_kw": 40, "export_limit_kw": 0}}), encoding="utf-8")
+        json.dumps({"grid": {"import_limit_kw": 40, "export_limit_kw": 0, "inverter_limit_kw": 40,
+                             "connection_capacity_kw": 63}}), encoding="utf-8")
     res, _src, _out = _run_connectors(tmp_path, "site: {latitude: 48.17, longitude: 17.07}\n")
     assert Path(res.grid_constraints_json).is_file()
 
@@ -286,7 +290,7 @@ def test_connectors_grid_file_not_an_object_fails_g19(tmp_path: Path):
     src = tmp_path / "connectors"
     src.mkdir()
     for content, msg in (("[1, 2]", "is not a JSON object"), ('"limits"', "is not a JSON object"),
-                         ("null", "has no import/export limit")):
+                         ("null", "CFG-001 \\(G06\\): grid connection values missing")):
         (src / "grid_constraints.json").write_text(content, encoding="utf-8")
-        with pytest.raises(ValueError, match=f"G19: grid_constraints.json {msg}"):
-            _run_connectors(tmp_path, SCEN_GRID.replace("mrk: {contract_kw: 50}\ngrid: {export_limit_kw: 25}\n", ""))
+        with pytest.raises(ValueError, match=msg if msg.startswith("CFG") else f"G19: grid_constraints.json {msg}"):
+            _run_connectors(tmp_path, "site: {latitude: 48.17, longitude: 17.07}\n")

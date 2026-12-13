@@ -164,51 +164,46 @@ class SomesConnectorsPiece(BasePiece):
                     target.write_bytes(src_path.read_bytes())
                 files[key] = target
 
-            if not allow_demo:
-                grid_key, flex_key = "grid_constraints", "flexible_loads"
-                grid_out = out_dir / CONNECTOR_FILES[grid_key]
-                # G19: the import and the export limit must come from the site – from
-                # grid_constraints.json (also nested under "grid") or from scenario_yaml
-                # grid.* / mrk.* (Copilot review #10). A file without limits (e.g. {})
-                # must not fall through to the 420/350 kW defaults (PR #2 review).
-                grid_cfg = (cfg or {}).get("grid") or {}
-                mrk_cfg = (cfg or {}).get("mrk") or {}
-                has_import = grid_cfg.get("import_limit_kw") is not None or mrk_cfg.get("contract_kw") is not None
-                has_export = grid_cfg.get("export_limit_kw") is not None
-                if grid_key in files:
-                    try:
-                        raw_grid = json.loads(Path(files[grid_key]).read_text(encoding="utf-8")) or {}
-                    except (json.JSONDecodeError, OSError) as exc:
-                        raise ValueError(f"G19: grid_constraints.json is not valid JSON: {exc}") from exc
-                    if not isinstance(raw_grid, dict):
-                        raise ValueError(
-                            f"G19: grid_constraints.json is not a JSON object ({type(raw_grid).__name__})"
-                        )
-                    nested = raw_grid.get("grid") if isinstance(raw_grid.get("grid"), dict) else {}
-                    merged_grid = {**nested, **{k: v for k, v in raw_grid.items() if k != "grid"}}
-                    has_import = has_import or merged_grid.get("import_limit_kw") is not None
-                    has_export = has_export or merged_grid.get("export_limit_kw") is not None
-                if not (has_import and has_export):
-                    if grid_key in files:
-                        why = "has no import/export limit"
-                    elif grid_key in demo_keys:
-                        why = "is marked as a demo fixture"
-                    else:
-                        why = "is missing"
-                    raise ValueError(
-                        f"G19: grid_constraints.json {why} and allow_demo_fallback=false, and scenario.yaml "
-                        "does not complete it (grid.import_limit_kw or mrk.contract_kw, and grid.export_limit_kw). "
-                        "Put the site connection limits in inputs/connectors/ or in scenario.yaml."
-                    )
-                if grid_key not in files:
-                    from pieces.common_somes.connectors import load_grid_constraints
+            # G06/G19: resolve the grid connection values once, without code defaults,
+            # from grid_constraints.json (also nested under "grid") and scenario_yaml
+            # (grid.* / mrk.*). A missing mandatory key stops the run here, in the
+            # first node (CFG-001). Downstream pieces read the resolved copy with the
+            # source of every value.
+            from pieces.common_somes.connectors import GridConfigError, load_grid_constraints
 
-                    limits = load_grid_constraints(None, cfg)
-                    limits.update({"format": "somes_grid_constraints_v1", "source": "scenario_yaml"})
-                    grid_out.write_text(json.dumps(limits, indent=2), encoding="utf-8")
-                    files[grid_key] = grid_out
-                    provenance[grid_key] = {"source": "scenario_yaml", "detail": "grid.* / mrk.* of scenario_yaml"}
-                    _log("grid_constraints.json written from scenario_yaml limits")
+            grid_key, flex_key = "grid_constraints", "flexible_loads"
+            grid_out = out_dir / CONNECTOR_FILES[grid_key]
+            grid_in = Path(files[grid_key]) if grid_key in files else None
+            try:
+                limits = load_grid_constraints(
+                    grid_in, cfg, file_label=str(src / CONNECTOR_FILES[grid_key]) if grid_in is not None else None
+                )
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"G19: grid_constraints.json is not valid JSON: {exc}") from exc
+            except GridConfigError as exc:
+                if grid_in is not None:
+                    where = "grid_constraints.json + scenario.yaml"
+                elif grid_key in demo_keys:
+                    where = "grid_constraints.json is marked as a demo fixture (allow_demo_fallback=false); scenario.yaml"
+                else:
+                    where = "grid_constraints.json is missing; scenario.yaml"
+                raise ValueError(f"{exc} [checked: {where}]") from exc
+            grid_out.write_text(json.dumps(limits, indent=2), encoding="utf-8")
+            files[grid_key] = grid_out
+            provenance[grid_key] = {
+                "source": (
+                    "demo" if grid_in is not None and grid_key in demo_generated_keys(src)
+                    else "connectors_file" if grid_in is not None else "scenario_yaml"
+                ),
+                "detail": "; ".join(f"{k}: {v}" for k, v in limits["sources"].items()),
+            }
+            _log(
+                "grid_constraints resolved (G06): "
+                + ", ".join(f"{k}={limits.get(k)}" for k in limits["sources"])
+                + f"; voltage check {limits['voltage_check']}"
+            )
+
+            if not allow_demo:
                 if flex_key not in files:
                     # Copilot review #11 / DD-18: no flexible loads configured = explicit empty list,
                     # so downstream staging never points to a missing file.
