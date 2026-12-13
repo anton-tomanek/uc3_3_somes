@@ -221,3 +221,39 @@ def test_marked_demo_grid_with_changed_voltage_is_kept_pr7(tmp_path: Path, key, 
     (tmp_path / "grid_constraints.json").write_text(real, encoding="utf-8")
     generate_demo_connectors(tmp_path, allow_demo=True, overwrite_existing=False)
     assert (tmp_path / "grid_constraints.json").read_text(encoding="utf-8") == real
+
+
+@pytest.mark.parametrize("pf,rx", [(0.05, 1.0), (1.0, 1e-9)])
+def test_voltage_estimate_does_not_clamp_accepted_values_pr7(pf, rx):
+    """PR #7 review: values the loader accepts are used as given, not clamped to 0.1 / 1e-6."""
+    import math
+
+    import pandas as pd
+
+    from pieces.common_somes.architecture import estimate_pcc_voltage, validate_voltage_band
+
+    grid = load_grid_constraints(None, {"grid": {**FULL, "short_circuit_power_mva": 5,
+                                                  "grid_r_x_ratio": rx, "power_factor": pf,
+                                                  "voltage_band_pu": [0.98, 1.05]}})
+    plan = pd.DataFrame({"datetime": ["t0"], "grid_import_kw": [10.0], "grid_export_kw": [0.0]})
+    v = estimate_pcc_voltage(plan, short_circuit_power_mva=5, r_x_ratio=grid["grid_r_x_ratio"],
+                             power_factor=grid["power_factor"])[0]
+    tan_phi = math.sqrt(1 - pf**2) / pf
+    expected = 1.0 - 0.01 * (rx + tan_phi) / (5 * math.sqrt(1 + rx**2))
+    assert v == pytest.approx(expected, rel=1e-12)
+    if pf == 0.05:
+        assert v == pytest.approx(0.97034, abs=1e-5)
+        res = validate_voltage_band(plan, short_circuit_power_mva=5, voltage_band_pu=[0.98, 1.05],
+                                    r_x_ratio=rx, power_factor=pf)
+        assert res["n_violations"] == 1
+
+
+@pytest.mark.parametrize("pf,rx", [(0.0, 1.0), (1.1, 1.0), (0.9, 0.0), (0.9, -1.0)])
+def test_voltage_estimate_rejects_out_of_range_pr7(pf, rx):
+    import pandas as pd
+
+    from pieces.common_somes.architecture import estimate_pcc_voltage
+
+    plan = pd.DataFrame({"grid_import_kw": [10.0]})
+    with pytest.raises(ValueError):
+        estimate_pcc_voltage(plan, short_circuit_power_mva=5, r_x_ratio=rx, power_factor=pf)

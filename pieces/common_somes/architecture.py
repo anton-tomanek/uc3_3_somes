@@ -217,9 +217,14 @@ def estimate_pcc_voltage(
     imp_mw = (plan["grid_import_kw"].to_numpy(dtype=float) if "grid_import_kw" in plan.columns else np.zeros(n)) / 1000.0
     exp_mw = (plan["grid_export_kw"].to_numpy(dtype=float) if "grid_export_kw" in plan.columns else np.zeros(n)) / 1000.0
     net_mw = imp_mw - exp_mw
-    pf = float(np.clip(power_factor, 0.1, 1.0))
+    # PR #7 review: no silent clamping; the loader (G06) accepts exactly these ranges.
+    pf = float(power_factor)
+    rx = float(r_x_ratio)
+    if not (np.isfinite(pf) and 0.0 < pf <= 1.0):
+        raise ValueError(f"power_factor must be in (0, 1], got {power_factor!r}")
+    if not (np.isfinite(rx) and rx > 0.0):
+        raise ValueError(f"r_x_ratio must be > 0, got {r_x_ratio!r}")
     tan_phi = float(np.sqrt(max(0.0, 1.0 - pf**2)) / pf)
-    rx = float(max(r_x_ratio, 1e-6))
     scale = (rx + tan_phi) / (short_circuit_power_mva * float(np.sqrt(1.0 + rx**2)))
     return nominal_voltage_pu - net_mw * scale
 
