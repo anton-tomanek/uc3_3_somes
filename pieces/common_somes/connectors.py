@@ -482,6 +482,11 @@ def _read_grid_file(path: Path) -> dict[str, Any]:
     return {**nested, **{k: v for k, v in raw.items() if k != "grid"}}
 
 
+def _with_note(source: str, note: str) -> str:
+    """Append a note once – a resolved copy read again keeps the same source text."""
+    return source if source.endswith(note) else source + note
+
+
 def _grid_number(key: str, value: Any, source: str) -> float:
     try:
         number = float(value)
@@ -535,7 +540,7 @@ def load_grid_constraints(
             missing.append(key)
             continue
         out[key] = None if value is None else _grid_number(key, value, src)
-        sources[key] = src + (" (null = no limit)" if value is None else "")
+        sources[key] = _with_note(src, " (null = no limit)") if value is None else src
 
     found_sc, sc_value, sc_src = _lookup("short_circuit_power_mva")
     if found_sc and sc_value is not None:
@@ -560,14 +565,22 @@ def load_grid_constraints(
             sources[key] = src
         out["voltage_check"] = "evaluated"
     else:
+        # PR #6 review: keep the key as explicit null in the resolved copy, so a
+        # downstream reload with scenario.yaml cannot re-enable the check.
+        out["short_circuit_power_mva"] = None
+        explicit = found_sc and sc_src != "not configured"
+        sources["short_circuit_power_mva"] = _with_note(sc_src, " (null)") if explicit else "not configured"
         out["voltage_check"] = "not_evaluated"
-        out["voltage_check_reason"] = "short_circuit_power_mva not configured"
+        out["voltage_check_reason"] = (
+            f"short_circuit_power_mva is null in {sc_src[:-7] if sc_src.endswith(' (null)') else sc_src}"
+            if explicit else "short_circuit_power_mva not configured"
+        )
 
     for key in GRID_INFO_KEYS:
         found, value, src = _lookup(key)
-        if found and value is not None:
-            out[key] = _grid_number(key, value, src)
-            sources[key] = src
+        # Always written (null when absent) for the same reason as above.
+        out[key] = _grid_number(key, value, src) if found and value is not None else None
+        sources[key] = src if found else "not configured"
 
     if missing:
         raise GridConfigError(

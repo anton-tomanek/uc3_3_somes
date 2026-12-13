@@ -83,7 +83,7 @@ def test_invalid_values_fail(value):
 
 def test_voltage_check_not_evaluated_without_short_circuit_power():
     grid = load_grid_constraints(None, {"grid": {**FULL, "voltage_band_pu": [0.95, 1.05]}})
-    assert grid["voltage_check"] == "not_evaluated" and "short_circuit_power_mva" not in grid
+    assert grid["voltage_check"] == "not_evaluated" and grid["short_circuit_power_mva"] is None
     bundle = build_technical_validation_bundle(_plan(10.0, 5.0), energy_kwh=50.0, max_c_rate=0.5, grid=grid)
     volt = bundle["voltage_band_check"]
     assert volt["status"] == "not_evaluated" and volt["ok"] and bundle["overall_ok"]
@@ -135,3 +135,27 @@ def test_demo_grid_with_fallback_on_is_labelled_demo(tmp_path: Path):
     assert grid["import_limit_kw"] == 420.0 and grid["voltage_check"] == "evaluated"
     manifest = json.loads((out / "connectors_manifest.json").read_text(encoding="utf-8"))
     assert manifest["provenance"]["grid_constraints"]["source"] == "demo"
+
+
+def test_explicit_null_survives_downstream_reload_pr6(tmp_path: Path):
+    """PR #6 review: a file-level null must not be re-enabled by scenario.yaml downstream."""
+    voltage = {"short_circuit_power_mva": 5, "grid_r_x_ratio": 1.0, "power_factor": 1.0,
+               "voltage_band_pu": [0.95, 1.05], "nominal_voltage_kv": 0.4}
+    cfg = {"grid": {**FULL, **voltage}}
+    path = tmp_path / "grid_constraints.json"
+    path.write_text(json.dumps({**FULL, "short_circuit_power_mva": None, "nominal_voltage_kv": None,
+                                "export_limit_kw": None}), encoding="utf-8")
+    first = load_grid_constraints(path, cfg)  # node 106
+    assert first["voltage_check"] == "not_evaluated" and first["short_circuit_power_mva"] is None
+    assert first["nominal_voltage_kv"] is None and first["export_limit_kw"] is None
+    copy = tmp_path / "resolved.json"
+    copy.write_text(json.dumps(first), encoding="utf-8")
+    again = load_grid_constraints(copy, cfg)  # nodes 114 / 116 with the same scenario
+    assert again["voltage_check"] == "not_evaluated" and again["short_circuit_power_mva"] is None
+    assert again["nominal_voltage_kv"] is None and again["export_limit_kw"] is None
+    assert again["sources"] == first["sources"]
+    # without any configuration the keys are still written explicitly
+    plain = load_grid_constraints(None, {"grid": FULL})
+    assert plain["short_circuit_power_mva"] is None and plain["sources"]["short_circuit_power_mva"] == "not configured"
+    copy.write_text(json.dumps(plain), encoding="utf-8")
+    assert load_grid_constraints(copy, cfg)["voltage_check"] == "not_evaluated"
