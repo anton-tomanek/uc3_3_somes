@@ -193,3 +193,17 @@ def test_stale_demo_grid_is_refreshed_real_file_untouched_pr6(tmp_path: Path):
     (real_dir / "grid_constraints.json").write_text(real, encoding="utf-8")
     generate_demo_connectors(real_dir, allow_demo=True, overwrite_existing=False)
     assert (real_dir / "grid_constraints.json").read_text(encoding="utf-8") == real
+
+
+def test_marked_demo_grid_replaced_by_real_file_is_kept_pr7(tmp_path: Path):
+    """PR #7 review: a stale marker must not overwrite real constraints put over a demo file."""
+    from pieces.common_somes.connectors import (DEMO_MARKER, demo_generated_keys,
+                                                generate_demo_connectors)
+
+    (tmp_path / DEMO_MARKER).write_text(json.dumps({"keys": ["grid_constraints"]}), encoding="utf-8")
+    real = json.dumps({**FULL, "import_limit_kw": 50.0})
+    (tmp_path / "grid_constraints.json").write_text(real, encoding="utf-8")
+    written = generate_demo_connectors(tmp_path, allow_demo=True, overwrite_existing=False)
+    assert (tmp_path / "grid_constraints.json").read_text(encoding="utf-8") == real
+    assert load_grid_constraints(written["grid_constraints"], {})["import_limit_kw"] == 50.0
+    assert "grid_constraints" not in demo_generated_keys(tmp_path)
