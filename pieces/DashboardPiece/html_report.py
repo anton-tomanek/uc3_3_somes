@@ -24,6 +24,13 @@ def _num(value: Any) -> float | None:
         return None
 
 
+def _limit_txt(block: dict, key: str) -> str:
+    """G06: a limit present as None is an explicit "no limit" from the site configuration."""
+    if key in block and block[key] is None:
+        return "bez limitu"
+    return _fmt(block.get(key), digits=0, suffix=" kW")
+
+
 def _fmt(value: Any, *, digits: int = 1, suffix: str = "") -> str:
     number = _num(value)
     if number is None:
@@ -431,7 +438,7 @@ def write_ops_dashboard_html(path: Path | str, payload: dict[str, Any]) -> Path:
             _card(
                 "Špička importu",
                 _esc(_fmt(kpis.get("peak_import_kw"), digits=1, suffix=" kW")),
-                note=f"limit {_fmt(grid.get('import_limit_kw'), digits=0, suffix=' kW')}",
+                note=f"limit {_limit_txt(grid, 'import_limit_kw')}",
                 tip="Najvyšší 15-minútový nákup zo siete v pláne.",
             ),
             _card(
@@ -470,8 +477,8 @@ def write_ops_dashboard_html(path: Path | str, payload: dict[str, Any]) -> Path:
     <div class="hw-strip">
       <div class="hw-stat"><div class="k">Batéria Pmax</div><div class="v">{_esc(_fmt(batt.get("pmax_kw"), digits=0, suffix=" kW"))}</div></div>
       <div class="hw-stat"><div class="k">Striedač</div><div class="v">{_esc(_fmt(inv.get("inverter_limit_kw"), digits=0, suffix=" kW"))}</div></div>
-      <div class="hw-stat"><div class="k">Limit importu</div><div class="v">{_esc(_fmt(grid.get("import_limit_kw"), digits=0, suffix=" kW"))}</div></div>
-      <div class="hw-stat"><div class="k">Limit exportu</div><div class="v">{_esc(_fmt(grid.get("export_limit_kw"), digits=0, suffix=" kW"))}</div></div>
+      <div class="hw-stat"><div class="k">Limit importu</div><div class="v">{_esc(_limit_txt(grid, "import_limit_kw"))}</div></div>
+      <div class="hw-stat"><div class="k">Limit exportu</div><div class="v">{_esc(_limit_txt(grid, "export_limit_kw"))}</div></div>
     </div>
     """
 
@@ -487,10 +494,14 @@ def write_ops_dashboard_html(path: Path | str, payload: dict[str, Any]) -> Path:
         f"<tr><th>{_esc(k)}</th><td class='num'>{_esc(v)}</td></tr>" for k, v in details_rows
     ) + "</table></div>"
 
-    volt_txt = "—"
-    if _num(volt.get("min_voltage_pu")) is not None:
+    volt_txt, volt_klass = "—", "ok"
+    if volt.get("status") == "not_evaluated":
+        # G06: no default short-circuit power – say so instead of a silent "OK".
+        volt_txt, volt_klass = "nevyhodnotené – chýba skratový výkon siete", "warn"
+    elif _num(volt.get("min_voltage_pu")) is not None:
+        volt_klass = "ok" if volt.get("ok", True) else "bad"
         volt_txt = (
-            f"OK · U {_fmt(volt.get('min_voltage_pu'), digits=3)}–"
+            f"{'OK' if volt.get('ok', True) else 'porušenie'} · U {_fmt(volt.get('min_voltage_pu'), digits=3)}–"
             f"{_fmt(volt.get('max_voltage_pu'), digits=3)} p.u."
         )
     grid_html = (
@@ -499,7 +510,7 @@ def write_ops_dashboard_html(path: Path | str, payload: dict[str, Any]) -> Path:
         f"<tr><th>Batéria (výkon / SOC)</th><td>{_badge(batt.get('ok'), yes='OK', no='porušenie')} · Pmax {_esc(_fmt(batt.get('pmax_kw'), digits=0, suffix=' kW'))}</td></tr>"
         f"<tr><th>Striedač a pripojenie</th><td>{_badge(inv.get('ok'), yes='OK', no='porušenie')}</td></tr>"
         f"<tr><th>Limity importu a exportu</th><td>{_badge(grid.get('ok'), yes='OK', no='porušenie')} · špička {_esc(_fmt(grid.get('peak_grid_flow_kw'), digits=1, suffix=' kW'))}</td></tr>"
-        f"<tr><th>Napäťové pásmo</th><td><span class='badge ok'>{_esc(volt_txt)}</span></td></tr>"
+        f"<tr><th>Napäťové pásmo</th><td><span class='badge {volt_klass}'>{_esc(volt_txt)}</span></td></tr>"
         f"<tr><th>Plán schválený na D+1</th><td>{_badge(tv.get('approved_next_day_plan'), yes='OK', no='zamietnutý')}</td></tr>"
         "</table></div>"
     )

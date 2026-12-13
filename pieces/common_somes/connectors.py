@@ -164,6 +164,7 @@ def generate_demo_connectors(
                     "voltage_band_pu": [0.95, 1.05],
                     "short_circuit_power_mva": 25.0,
                     "grid_r_x_ratio": 0.5,
+                    "power_factor": 1.0,
                     "nominal_voltage_kv": 22.0,
                     "notes": "Demo industrial connection limits for SoMES technical validation.",
                 },
@@ -457,45 +458,127 @@ def assert_bess_fresh_for_plan(state: dict[str, Any], plan_start, *, max_age_h: 
         )
 
 
-def load_grid_constraints(path: Path | None, scenario_cfg: dict[str, Any] | None = None) -> dict[str, Any]:
-    scenario_cfg = scenario_cfg or {}
-    grid = scenario_cfg.get("grid") or {}
-    mrk = scenario_cfg.get("mrk") or {}
-    def _num(value: Any, default: float) -> float:
-        # P4/G05: zachovať explicitnú 0 (napr. zákaz exportu); len chýbajúca
-        # hodnota (None) sa nahradí predvolenou.
-        return float(value) if value is not None else float(default)
+# G06 (DD-01, DD-08): grid connection values have no code defaults.
+# Mandatory limits: a missing key stops the run (CFG-001); 0 is a hard cap;
+# an explicit null (JSON null / YAML ~) means "no limit".
+GRID_LIMIT_KEYS = ("import_limit_kw", "export_limit_kw", "inverter_limit_kw", "connection_capacity_kw")
+# Voltage check: evaluated only when short_circuit_power_mva is given; then the
+# other keys of the group are mandatory. Without it the check is "not_evaluated".
+VOLTAGE_KEYS = ("short_circuit_power_mva", "grid_r_x_ratio", "power_factor", "voltage_band_pu")
+GRID_INFO_KEYS = ("nominal_voltage_kv",)
 
-    _import_cfg = mrk.get("contract_kw")
-    if _import_cfg is None:
-        _import_cfg = grid.get("import_limit_kw")
-    defaults = {
-        "import_limit_kw": _num(_import_cfg, 420.0),
-        "export_limit_kw": _num(grid.get("export_limit_kw"), 350.0),
-        "inverter_limit_kw": float(
-            grid.get("inverter_limit_kw") or (scenario_cfg.get("pv") or {}).get("installed_kwp") or 400.0
-        ),
-        "connection_capacity_kw": float(grid.get("connection_capacity_kw") or 500.0),
-        "short_circuit_power_mva": float(grid.get("short_circuit_power_mva") or 25.0),
-        "grid_r_x_ratio": float(grid.get("grid_r_x_ratio") or 0.5),
-        "nominal_voltage_kv": float(grid.get("nominal_voltage_kv") or 22.0),
-        "power_factor": float(grid.get("power_factor") or 1.0),
-    }
-    band = grid.get("voltage_band_pu") or [0.95, 1.05]
-    if path and Path(path).is_file():
-        raw = json.loads(Path(path).read_text(encoding="utf-8"))
-        nested = raw.get("grid") if isinstance(raw.get("grid"), dict) else {}
-        merged = {**nested, **{k: v for k, v in raw.items() if k != "grid"}}
-        for k in defaults:
-            if merged.get(k) is not None:
-                defaults[k] = float(merged[k])
-        if merged.get("voltage_band_pu"):
-            band = merged["voltage_band_pu"]
-        defaults["source"] = str(path)
+
+class GridConfigError(ValueError):
+    """Incomplete or invalid grid connection configuration (CFG-001, G06)."""
+
+
+def _read_grid_file(path: Path) -> dict[str, Any]:
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise GridConfigError(f"G19: grid_constraints.json is not a JSON object ({type(raw).__name__})")
+    nested = raw.get("grid") if isinstance(raw.get("grid"), dict) else {}
+    return {**nested, **{k: v for k, v in raw.items() if k != "grid"}}
+
+
+def _grid_number(key: str, value: Any, source: str) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise GridConfigError(f"CFG-001 (G06): {key} = {value!r} from {source} is not a number") from None
+    if not np.isfinite(number) or number < 0:
+        raise GridConfigError(f"CFG-001 (G06): {key} = {value!r} from {source} must be >= 0 (or null = no limit)")
+    return number
+
+
+def load_grid_constraints(
+    path: Path | None,
+    scenario_cfg: dict[str, Any] | None = None,
+    *,
+    file_label: str | None = None,
+) -> dict[str, Any]:
+    """Resolve the site grid connection values without code defaults (G06).
+
+    Precedence per key: grid_constraints.json (top level or nested "grid") →
+    scenario.yaml (``mrk.contract_kw`` then ``grid.import_limit_kw`` for the import
+    limit, ``grid.<key>`` otherwise). The result lists the source of every value in
+    ``sources`` (``file_label`` names the file there). Raises :class:`GridConfigError` when a mandatory key is missing.
+    """
+    scenario_cfg = scenario_cfg or {}
+    grid_cfg = scenario_cfg.get("grid") or {}
+    mrk_cfg = scenario_cfg.get("mrk") or {}
+    file_vals: dict[str, Any] = {}
+    file_sources: dict[str, str] = {}
+    has_file = bool(path and Path(path).is_file())
+    if has_file:
+        file_vals = _read_grid_file(Path(path))
+        # A copy already resolved by SomesConnectorsPiece keeps the original sources.
+        if isinstance(file_vals.get("sources"), dict):
+            file_sources = {str(k): str(v) for k, v in file_vals["sources"].items()}
+
+    def _lookup(key: str) -> tuple[bool, Any, str]:
+        if key in file_vals:
+            return True, file_vals[key], file_sources.get(key, file_label or "grid_constraints.json")
+        if key == "import_limit_kw" and "contract_kw" in mrk_cfg:
+            return True, mrk_cfg["contract_kw"], "scenario_yaml:mrk.contract_kw"
+        if key in grid_cfg:
+            return True, grid_cfg[key], f"scenario_yaml:grid.{key}"
+        return False, None, "missing"
+
+    out: dict[str, Any] = {"format": "somes_grid_constraints_v1"}
+    sources: dict[str, str] = {}
+    missing: list[str] = []
+    for key in GRID_LIMIT_KEYS:
+        found, value, src = _lookup(key)
+        if not found:
+            missing.append(key)
+            continue
+        out[key] = None if value is None else _grid_number(key, value, src)
+        sources[key] = src + (" (null = no limit)" if value is None else "")
+
+    found_sc, sc_value, sc_src = _lookup("short_circuit_power_mva")
+    if found_sc and sc_value is not None:
+        out["short_circuit_power_mva"] = _grid_number("short_circuit_power_mva", sc_value, sc_src)
+        sources["short_circuit_power_mva"] = sc_src
+        if out["short_circuit_power_mva"] <= 0:
+            raise GridConfigError("CFG-001 (G06): short_circuit_power_mva must be > 0 (omit it to skip the voltage check)")
+        for key in VOLTAGE_KEYS[1:]:
+            found, value, src = _lookup(key)
+            if not found or value is None:
+                missing.append(key)
+                continue
+            if key == "voltage_band_pu":
+                if not isinstance(value, (list, tuple)) or len(value) != 2:
+                    raise GridConfigError(f"CFG-001 (G06): voltage_band_pu from {src} must be [min, max]")
+                lo, hi = (_grid_number(key, v, src) for v in value)
+                if not lo < hi:
+                    raise GridConfigError(f"CFG-001 (G06): voltage_band_pu from {src} must have min < max")
+                out[key] = [lo, hi]
+            else:
+                out[key] = _grid_number(key, value, src)
+            sources[key] = src
+        out["voltage_check"] = "evaluated"
     else:
-        defaults["source"] = "scenario_fallback"
-    defaults["voltage_band_pu"] = [float(band[0]), float(band[1])]
-    return defaults
+        out["voltage_check"] = "not_evaluated"
+        out["voltage_check_reason"] = "short_circuit_power_mva not configured"
+
+    for key in GRID_INFO_KEYS:
+        found, value, src = _lookup(key)
+        if found and value is not None:
+            out[key] = _grid_number(key, value, src)
+            sources[key] = src
+
+    if missing:
+        raise GridConfigError(
+            "CFG-001 (G06): grid connection values missing: "
+            + ", ".join(missing)
+            + ". Put them in inputs/connectors/grid_constraints.json or scenario.yaml "
+            "(mrk.contract_kw / grid.*); 0 = hard limit, null = no limit. SoMES uses no defaults."
+        )
+    out["sources"] = sources
+    out["source"] = (file_label or str(path)) if has_file else "scenario_yaml"
+    return out
 
 
 def load_flexible_loads(path: Path | None) -> list[dict[str, Any]]:
