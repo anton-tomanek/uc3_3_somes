@@ -16,11 +16,28 @@ nasadením treba overiť.
    hlavičky, miestny čas) na formát `somes_long` (DD-23): prevzorkovanie na 15 min,
    prepočet na UTC.
 
-2. `run_poc.py` — opakovane (každých `--interval-s` sekúnd) znova stiahne aktuálny
-   modbus log z OneData, skonvertuje ho a zavolá
+2. `run_poc.py` — opakovane (každých `--interval-s` sekúnd) stiahne **všetky doteraz
+   nespracované** `ModbusDataEH*.txt` súbory z OneData (nie len najnovší — pozri
+   "Zistené obmedzenie" nižšie), zlúči ich, skonvertuje a zavolá
    `FetchEnergyDataPiece.piece_function()` (`onedata_output_dir=local` — nič sa
    nezapisuje do zdieľaného priestoru). Na konci porovná počty riadkov a posledný
    timestamp medzi behmi.
+
+## Zistené obmedzenie (opravené 17. 12. 2026)
+
+`ModbusDataEH<dátum>.txt` je **denný** súbor — na hranici dňa (alebo z iného dôvodu
+zmeny mena súboru) vznikne **nový** súbor, ktorý začína od nuly. Pôvodná verzia
+`run_poc.py` brala vždy len **najnovší** súbor v adresári (`entries[-1]`) — to by na
+hranici dňa stratilo dáta: napr. beh o 2:58 prečíta starý súbor do 2:58, o 3:02 už
+existuje nový súbor s dátami len od 3:00 — ak sa starý súbor vôbec znova neprečíta,
+2 minúty medzi 3:00 a 3:02 by chýbali.
+
+**Oprava:** `fetch_new_modbus_files()` teraz stiahne a uchováva **všetky** súbory
+novšie (podľa mena) než posledný už spracovaný, nie len jeden najnovší. `run_once()`
+pri každom behu znova prečíta a zlúči (`pd.concat`) všetky doteraz známe súbory (lacné,
+keďže obsah na disku sa nemení) — žiadny riadok z predchádzajúceho, už "uzavretého"
+súboru sa tak nestratí. Overené testom so simulovanou hranicou dňa (starý súbor do
+02:58 + nový súbor od 00:00 nasledujúceho dňa) — beh 2 správne zahrnul oba súbory.
 
 ## Mapovanie 28 stĺpcov
 
@@ -89,7 +106,11 @@ fast-forwardnutý na `main` = `800f181` (0.4.4) — čítanie `somes_long` vo
 python modbus_to_somes_long.py --file /cesta/ModbusDataEH2026-12-17.txt --out somes_long_poc
 
 # opakovaný beh s refetchom z OneData (token v ~/.config/onedata/umms_read_token)
-python run_poc.py --file /tmp/modbus_latest.txt \
+# -- stiahne a zlučuje VŠETKY nové súbory pri každom behu, nie len posledný
+python run_poc.py \
   --refetch-token ~/.config/onedata/umms_read_token \
   --interval-s 180 --duration-min 10
+
+# alebo manuálne nad už stiahnutým súborom (bez refetchu, rovnaký súbor pri každom behu)
+python run_poc.py --file /tmp/modbus_latest.txt --interval-s 180 --duration-min 10
 ```
