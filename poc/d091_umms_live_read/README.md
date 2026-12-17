@@ -108,6 +108,55 @@ Beh bol spustený **lokálne** (mimo Domina/testbedu), priamym volaním
 fast-forwardnutý na `main` = `800f181` (0.4.4) — čítanie `somes_long` vo
 `FetchEnergyDataPiece` je už v `main`, nič sa v ňom neupravovalo.
 
+## Návrh produkčnej realizácie (periodické čítanie v Domine)
+
+Tento PoC dokazuje len **schopnosť** čítať živé dáta — nerieši, ako by to vyzeralo
+ako skutočná, trvalo bežiaca produkčná integrácia. Dve veci, ktoré to nasadenie
+vyžaduje a PoC ich zámerne obchádza:
+
+**1. Kde beží opakovanie (tá "slučka").** Domino/Airflow nie je dlho bežiaci proces
+vo vnútri piece-u — `FetchEnergyDataPiece` ostáva bezstavová, jednorazová funkcia aj
+v produkcii. Opakovanie čítania (každých pár minút/15–30 min, pozri
+`notifikacie_analyza.md`) musí zariadiť **orchestrácia okolo neho**, nie kód v ňom:
+- **Vzor A (odporúčané):** celý SoMES/UC3.3 Airflow DAG má `schedule_interval` (cron),
+  pri každom naplánovanom behu `FetchEnergyDataPiece` jednoducho znova prečíta
+  aktuálny stav dát z UMMS — rovnaký vzor ako existujúce `daily_check.py`/
+  `umms_build_reference.py` v repozitári.
+  <!-- NEOVERENE: nazvy tychto skriptov vychadzaju z poznamok, nie je overene ze su
+       v tomto repozitari presne pod tymito nazvami/cestami -->
+- **Vzor B:** samostatný periodický job (cron/systemd timer) mimo Domina, ktorý len
+  sleduje/sťahuje nové dáta do zdieľaného OneData priestoru (`reference/`), odkiaľ ich
+  Domino workflow číta pri svojom (menej častom) behu.
+
+V oboch prípadoch je moje `run_poc.py`'s `for i in range(...)` v `main()` **len
+umelá náhrada** za tento scheduler, použitá výlučne na účely tohto PoC — v produkcii
+by ju nahradil Airflow/cron, nie kód vo vnútri piece-u.
+
+**2. Perzistentný stav "čo už bolo spracované".** Môj `already_fetched: set()` v
+`run_poc.py` žije len v pamäti jedného behu skriptu — po skončení procesu sa stratí.
+Každý naplánovaný Airflow beh je nový, nezávislý proces, takže treba stav uchovávať
+mimo neho. Netreba na to hneď databázu — možnosti od najjednoduchšej:
+
+1. **Stavový súbor v OneData** (napr. `reference/som11_ingest_state.json` s
+   `{"last_file": "...", "last_timestamp": "..."}`) — piece si ho pri štarte
+   prečíta, na konci prepíše. Žiadna databáza, len malý JSON vedľa výstupov —
+   rozšírenie vzoru, čo už robí `manifest.json` v tomto PoC (len sa zatiaľ nikam
+   neuchováva medzi behmi).
+2. **Watermark odvodený z existujúceho `somes_long` výstupu (odporúčané pre tento
+   rozsah):** keďže `somes_long` dataset v `reference/` už má stĺpec `datetime`,
+   piece sa môže spýtať "aký je najneskorší `datetime` už zapísaný vo výstupe" a
+   čítať len novšie dáta odtiaľ — žiadny extra stavový súbor, stav je odvodený
+   priamo z dát. Pre hodinové súbory (RH2/Mono/ThinFilm/TC/Hybrid, pozri
+   `notifikacie_analyza.md`) analogicky: čítaj len súbory s menom/časom novším než
+   watermark.
+3. **Skutočná databáza** (napr. Postgres tabuľka ingest_log) — opodstatnené asi len
+   pri výrazne väčšom počte zdrojov alebo potrebe zložitejších dotazov (napr. "ktoré
+   súbory zlyhali a treba skúsiť znova"). Pre rozsah SOM.11 (5–6 zdrojov) pôsobí ako
+   zbytočná réžia navyše.
+
+Toto je návrh na diskusiu so Stanom/Valentom, nie rozhodnutie — nerieši ho samotné
+D-091 (to vyžaduje len dôkaz živosti, nie produkčnú architektúru).
+
 ## Otvorené otázky pre Stana / p. Kurcza
 
 - Potvrdiť mapovanie 28 stĺpcov vyššie (poradie/mená/znamienkové konvencie), najmä
@@ -115,6 +164,8 @@ fast-forwardnutý na `main` = `800f181` (0.4.4) — čítanie `somes_long` vo
 - Vyjasniť `UMMS/raw/PRI1/Mono` vs. `UMMS/raw/RPI1/Modbus` (pozri "Otvorené" vyššie).
 - Má zmysel túto logiku (refetch + resample + `somes_long` konverzia) zapracovať do
   existujúceho Stanovho konvertora, alebo je to duplicitná práca?
+- Návrh produkčnej realizácie vyššie (vzor A/B, watermark vs. stavový súbor) — ktorý
+  smer dáva pre tento projekt najväčší zmysel?
 
 ## Spustenie
 
