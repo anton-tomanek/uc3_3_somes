@@ -1,8 +1,25 @@
 # SOM.11 / D-091 — PoC: živé čítanie dát z UMMS cez FetchEnergyDataPiece
 
-**Účel:** dokázať, že `FetchEnergyDataPiece` (tento repozitár, `somes_long` adaptér) vie
+## Úloha a výsledok
+
+**Úloha:** SOM.11 (vlastníci AT, SV — D-090), rozhodnutie **D-091**: *"Test čítania
+priebežne aktualizovaných dát (3–5 min) aktuálnym SoMES z nového priestoru UMMS; pri
+probléme návrh nového termínu SOM.11 s komentárom."* Termín 20. 12. 2026.
+
+**Výsledok: D-091 dokázané (17. 12. 2026).** `FetchEnergyDataPiece` reálne číta živé,
+priebežne pribúdajúce dáta z priestoru UMMS. Dva po sebe idúce behy (odstup 3 min)
+ukázali reálny nárast dát:
+- `modbus_rows`: 39 304 → 39 603 (+299 sekundových vzoriek)
+- `somes_long_rows`: 1232 → 1260 (presne +1 nový 15-min interval)
+- `period_local`: `2026-12-17 10:45` → `2026-12-17 11:00`
+
+Podrobný postup, mapovanie dát a otvorené otázky sú nižšie.
+
+## Účel a rozsah
+
+Dokázať, že `FetchEnergyDataPiece` (tento repozitár, `somes_long` adaptér) vie
 čítať živé, priebežne pribúdajúce dáta z priestoru UMMS (nie len statický historický
-export). Rozhodnutie D-091, termín 20. 12. 2026.
+export).
 
 **Toto NIE JE produkčný kód ani nový piece.** Je to PoC, ktorý dokazuje živé čítanie;
 mapovanie stĺpcov je teraz doplnené podľa reálneho popisu od p. Kurcza (pozri nižšie),
